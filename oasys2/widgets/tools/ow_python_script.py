@@ -30,23 +30,23 @@ try:
         Qt, QRegExp, QByteArray, QItemSelectionModel, QRect, QSize, QPoint
     )
 except:
-    from PyQt6 import QtGui, QtWidgets
+    from AnyQt import QtGui, QtWidgets
 
-    from PyQt6.QtWidgets import (
+    from AnyQt.QtWidgets import (
         QListView, QSizePolicy, 
         QMenu, QSplitter, QToolButton,
         QFileDialog
     )
-    from PyQt6.QtGui import QAction
+    from AnyQt.QtGui import QAction
 
-    from PyQt6.QtGui import (
+    from AnyQt.QtGui import (
         QTextCursor, QFont, QColor, QPalette, QKeySequence
     )
 
-    from PyQt6.QtCore import (
+    from AnyQt.QtCore import (
         Qt, QByteArray, QItemSelectionModel, QRect, QSize, QPoint
     )        
-    from PyQt6.QtCore import QRegularExpression as QRegExp
+    from AnyQt.QtCore import QRegularExpression as QRegExp
 
 # from oasys.widgets import widget
 # from oasys.widgets import gui as oasysgui
@@ -398,7 +398,7 @@ class PythonConsole(QtWidgets.QPlainTextEdit, code.InteractiveConsole):
         cprt = ('Type "help", "copyright", "credits" or "license" '
                 'for more information.')
         if banner is None:
-            self.write("Python %s on %s\n%s\n(%s) %s\n" %
+            self.write("Python %s on %s\n%s\n(%s)%s\n" %
                        (sys.version, sys.platform, cprt,
                         self.__class__.__name__,self.banner_me))
         else:
@@ -630,7 +630,7 @@ class OWPythonScript(widget.OWWidget):
     category = ""
     keywords = ["python_script"]
     priority = 2
-    banner_me = 'Revision: Xiaojiang Yu, xiaojiang@nus.edu.sg, SSLS\n'
+    banner_me = ' Revision: Xiaojiang Yu, xiaojiang@nus.edu.sg, SSLS\n'
 
     inputs = [("in_object_1", object, "setObject1"),
             ("in_object_2", object, "setObject2"),
