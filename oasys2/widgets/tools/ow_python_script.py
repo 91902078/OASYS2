@@ -124,70 +124,124 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
         self.multilineEnd = QRegExp(r"(''')|" + r'(""")')
 
         super().__init__(parent)
+        
 
     def highlightBlock(self, text):
-        for pattern, format in self.rules:
-            exp = QRegExp(pattern)
-            if hasattr(exp,'indexIn'):
-                index = exp.indexIn(text)
-            else:    
-                match = exp.match(text)
-                index = match.capturedStart() if match.hasMatch() else -1
-            while index >= 0:
-                if hasattr(exp,'matchedLength'):
-                    length = exp.matchedLength()
-                else:
-                    match = exp.match(text)
-                    index = match.capturedStart()
-                    length = match.capturedLength()
-                if hasattr(exp,'pos'):
-                    if exp.captureCount() > 0:
-                        self.setFormat(exp.pos(1), len(str(exp.cap(1))), format)
-                    else:
-                        self.setFormat(exp.pos(0), len(str(exp.cap(0))), format)
-                    index = exp.indexIn(text, index + length)
-                else:
-                    match = exp.match(text)
-                    if exp.captureCount() > 0:
-                        self.setFormat( match.capturedStart(1), match.capturedLength(1), format)
-                    else:
-                        self.setFormat( match.capturedStart(0), match.capturedLength(0), format)
-                    match = exp.match(text, index + length)
-                    index = match.capturedStart() if match.hasMatch() else -1
 
-        # Multi line strings
+        for pattern, fmt in self.rules:
+
+            exp = QRegExp(pattern)
+
+            # PyQt5 QRegExp
+            if hasattr(exp, 'indexIn'):
+
+                index = exp.indexIn(text)
+
+                while index >= 0:
+
+                    length = exp.matchedLength()
+
+                    if exp.captureCount() > 0:
+                        self.setFormat(
+                            exp.pos(1),
+                            len(str(exp.cap(1))),
+                            fmt
+                        )
+                    else:
+                        self.setFormat(index, length, fmt)
+
+                    # Prevent infinite loop
+                    index = exp.indexIn(
+                        text, index + max(length, 1)
+                    )
+
+            # PyQt6 QRegularExpression
+            else:
+
+                match = exp.match(text)
+
+                while match.hasMatch():
+
+                    index = match.capturedStart(0)
+                    length = match.capturedLength(0)
+
+                    if exp.captureCount() > 0:
+                        self.setFormat(
+                            match.capturedStart(1),
+                            match.capturedLength(1),
+                            fmt
+                        )
+                    else:
+                        self.setFormat(index, length, fmt)
+
+                    # IMPORTANT:
+                    # Search after the previous match
+                    match = exp.match(
+                        text, index + max(length, 1)
+                    )
+
+        # ---------------------------------------
+        # Highlight multiline strings
+        # ---------------------------------------
+
         start = self.multilineStart
         end = self.multilineEnd
 
         self.setCurrentBlockState(0)
-        startIndex, skip = 0, 0
-        if self.previousBlockState() != 1:
-            if hasattr(start,'indexIn'):
-                startIndex, skip = start.indexIn(text), 3
-            else:    
+
+        if self.previousBlockState() == 1:
+            startIndex = 0
+            skip = 0
+        else:
+            if hasattr(start, 'indexIn'):
+                startIndex = start.indexIn(text)
+            else:
                 match = start.match(text)
-                startIndex, skip = match.capturedStart() if match.hasMatch() else -1, 3
+                startIndex = (
+                    match.capturedStart()
+                    if match.hasMatch() else -1
+                )
+            skip = 3
 
         while startIndex >= 0:
-            if hasattr(end,'indexIn'):
-                endIndex = end.indexIn(text, startIndex + skip)
-            else:    
-                match = end.match(text, startIndex + skip)
-                endIndex = match.capturedStart() if match.hasMatch() else -1
+
+            if hasattr(end, 'indexIn'):
+                endIndex = end.indexIn(
+                    text, startIndex + skip
+                )
+            else:
+                match = end.match(
+                    text, startIndex + skip
+                )
+                endIndex = (
+                    match.capturedStart()
+                    if match.hasMatch() else -1
+                )
 
             if endIndex == -1:
                 self.setCurrentBlockState(1)
                 commentLen = len(text) - startIndex
             else:
                 commentLen = endIndex - startIndex + 3
-            self.setFormat(startIndex, commentLen, self.stringFormat)
-            if hasattr(start,'indexIn'):
-                startIndex, skip = (start.indexIn(text,
-                                              startIndex + commentLen + 3),
-                                3)
-            else:    
-                match = start.match(text, startIndex + commentLen + 3)
-                startIndex, skip = (match.capturedStart() if match.hasMatch() else -1, 3)
+
+            self.setFormat(
+                startIndex,
+                commentLen,
+                self.stringFormat
+            )
+
+            nextIndex = startIndex + commentLen + 3
+
+            if hasattr(start, 'indexIn'):
+                startIndex = start.indexIn(
+                    text, nextIndex
+                )
+            else:
+                match = start.match(text, nextIndex)
+                startIndex = (
+                    match.capturedStart()
+                    if match.hasMatch() else -1
+                )
 
 
 class LineNumberArea(QtWidgets.QWidget):
@@ -230,7 +284,7 @@ class PythonScriptEditor(QtWidgets.QPlainTextEdit):
         self.updateLineNumberAreaWidth(0)
         self.highlightLines()
 
-    # ---------------------------------------------------------- line numbers
+    # -----------------------line numbers ----------------------------------- 
     def lineNumberAreaWidth(self):
         digits = len(str(max(1, self.blockCount())))
         digits = max(digits, 3)
@@ -285,7 +339,7 @@ class PythonScriptEditor(QtWidgets.QPlainTextEdit):
             blockNumber += 1
         painter.end()
 
-    # ------------------------------------------- current / error line marks
+    # -------------------- current / error line marks  -----------------------
     def highlightLines(self):
         selections = []
 
@@ -320,7 +374,7 @@ class PythonScriptEditor(QtWidgets.QPlainTextEdit):
         if block.isValid():
             self.setTextCursor(QTextCursor(block))
             self.centerCursor()
-
+    
     def setDocument(self, document):
         super().setDocument(document)
         self.errorLine = None
@@ -333,15 +387,15 @@ class PythonScriptEditor(QtWidgets.QPlainTextEdit):
         self.updateLineNumberAreaWidth(0)
         self.resizeEvent(QtGui.QResizeEvent(self.size(), self.size()))
         self.lineNumberArea.update()
-
-    # ------------------------------------------------------------- editing
+ 
+    # ----------------------------- editing  --------------------------------
     def lastLine(self):
         text = str(self.toPlainText())
         pos = self.textCursor().position()
         index = text.rfind("\n", 0, pos)
         text = text[index: pos].lstrip("\n")
         return text
-
+    
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Return:
             text = self.lastLine()
