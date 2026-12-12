@@ -11,7 +11,7 @@ import code
 import keyword
 import itertools
 import unicodedata
-
+import copy
 try:
     from PyQt5 import QtGui, QtWidgets
 
@@ -437,8 +437,8 @@ class PythonConsole(QtWidgets.QPlainTextEdit, code.InteractiveConsole):
         self.loop = self.interact()
         next(self.loop)
 
-    def setLocals(self, locals):
-        self.locals = locals
+    # def setLocals(self, locals):  #SSLS:YXJ comment out
+    #     self.locals = locals
 
     def interact(self, banner=None):
         try:
@@ -634,6 +634,22 @@ class Script(object):
         self.flags = flags
         self.filename = filename
 
+    def to_dict(self):
+            return {
+                "name": self.name,
+                "script": self.script,
+                "flags": self.flags,
+                "filename": self.filename
+            }
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            name=data["name"],
+            script=data["script"],
+            flags=data.get("flags", 0),
+            filename=data.get("filename")
+        )
 
 class ScriptItemDelegate(QtWidgets.QStyledItemDelegate):
     def __init__(self, parent):
@@ -673,9 +689,42 @@ def select_row(view, row):
     selmodel.select(view.model().index(row, 0),
                     QItemSelectionModel.ClearAndSelect)
 
-if not oasys2:
-    from orangewidget.widget import OWAction
 
+if not oasys2:
+    import numpy as np
+    from PyQt5.QtCore import QByteArray
+    from orangewidget.widget import OWAction
+    from orangewidget.settings import SettingsHandler
+    def check_serialization(obj, path="settings"):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                check_serialization(value, f"{path}[{key!r}]")
+
+        elif isinstance(obj, (list, tuple)):
+            for i, value in enumerate(obj):
+                check_serialization(value, f"{path}[{i}]")
+
+        elif type(obj) not in (
+            str, int, float, bool, bytes, type(None)
+        ):
+            print(
+                "Unsupported type:",
+                path,
+                type(obj),
+                flush=True
+        )
+
+
+    class PythonScriptSettingsHandler(SettingsHandler):
+        def pack_data(self, widget):
+            widget.prepareSettingsForSaving()
+
+            data = super().pack_data(widget)
+            # Remove Qt QByteArray geometry setting
+            #data.pop("savedWidgetGeometry", None)
+            #check_serialization(data)
+            return data
+        
 class OWPythonScript(widget.OWWidget):
     name = "Python Script"
     id = "python_script"
@@ -686,7 +735,8 @@ class OWPythonScript(widget.OWWidget):
     priority = 2
     banner_me = ' Revision: Xiaojiang Yu, xiaojiang@nus.edu.sg, SSLS\n'
 
-    inputs = [("in_object_1", object, "setObject1"),
+    if not oasys2: 
+        inputs = [("in_object_1", object, "setObject1"),
             ("in_object_2", object, "setObject2"),
             ("in_object_3", object, "setObject3"),
             ("in_object_4", object, "setObject4"),
@@ -696,26 +746,33 @@ class OWPythonScript(widget.OWWidget):
             ("in_object_8", object, "setObject8"),
             ("in_object_9", object, "setObject9"),
             ("in_object_10", object, "setObject10")]
-    if not oasys2: 
         outputs = [("out_object", object, widget.Dynamic)]
 
+        settingsHandler = PythonScriptSettingsHandler()
+
     class Inputs:
-            object_1  = Input("In Object #1", object, default=False, auto_summary=False)
-            object_2  = Input("In Object #2", object, default=False, auto_summary=False)
-            object_3  = Input("In Object #3", object, default=False, auto_summary=False)
-            object_4  = Input("In Object #4", object, default=False, auto_summary=False)
-            object_5  = Input("In Object #5", object, default=False, auto_summary=False)
-            object_6  = Input("In Object #6", object, default=False, auto_summary=False)
-            object_7  = Input("In Object #7", object, default=False, auto_summary=False)
-            object_8  = Input("In Object #8", object, default=False, auto_summary=False)
-            object_9  = Input("In Object #9", object, default=False, auto_summary=False)
-            object_10 = Input("In Object #10", object, default=False, auto_summary=False)
+        object_1  = Input("in_object_1", object, default=False, auto_summary=False)
+        object_2  = Input("in_object_2", object, default=False, auto_summary=False)
+        object_3  = Input("in_object_3", object, default=False, auto_summary=False)
+        object_4  = Input("in_object_4", object, default=False, auto_summary=False)
+        object_5  = Input("in_object_5", object, default=False, auto_summary=False)
+        object_6  = Input("in_object_6", object, default=False, auto_summary=False)
+        object_7  = Input("in_object_7", object, default=False, auto_summary=False)
+        object_8  = Input("in_object_8", object, default=False, auto_summary=False)
+        object_9  = Input("in_object_9", object, default=False, auto_summary=False)
+        object_10 = Input("in_object_10", object, default=False, auto_summary=False)
 
     class Outputs:
-        object = Output("Out Object", object, auto_summary=False)    
+        object = Output("out_object", object, auto_summary=False)    
 
-    libraryListSource = \
-        Setting([Script("Hello world", "print('Hello world')\n")])
+    libraryListSource = Setting([
+        {
+            "name": "Hello world",
+            "script": "print('Hello world')\n",
+            "flags": 0,
+            "filename": None
+        }
+    ])
 
     currentScriptIndex = Setting(0)
     splitterState = Setting(None)
@@ -726,7 +783,27 @@ class OWPythonScript(widget.OWWidget):
 
     def __init__(self):
         super().__init__()
+        
+        if oasys2:
+            self.settingsAboutToBePacked.connect(
+                self.prepareSettingsForSaving
+            )
 
+        # print("Widget class:", type(self))
+
+        # for name in (
+        #     "saveSettings",
+        #     "getSettings",
+        #     "settingsHandler",
+        #     "settingsAboutToBePacked",
+        # ):
+        #     print(name, hasattr(self, name))
+
+        # if hasattr(self, "settingsHandler"):
+        #     print("Settings handler:", type(self.settingsHandler))
+        #     print("Has pack_data:",
+        #         hasattr(self.settingsHandler, "pack_data"))
+    
         self.runaction = OWAction("Execute", self)
         self.runaction.triggered.connect(self.execute)
         self.addAction(self.runaction)
@@ -753,7 +830,13 @@ class OWPythonScript(widget.OWWidget):
             #self.resetSettings()
             #self.libraryListSource = [Script("Hello world", "print('Hello world')\n")]
 
-        for s in self.libraryListSource:
+        self._scripts = [
+            Script.from_dict(item)
+            if isinstance(item, dict) else item
+            for item in self.libraryListSource
+        ]
+
+        for s in self._scripts:
             s.flags = 0
 
         self._cachedDocuments = {}
@@ -762,9 +845,9 @@ class OWPythonScript(widget.OWWidget):
         gui.label(
             self.infoBox, self,
             "<p>Execute python script.</p><p>Input variables:<ul><li> " + \
-            "<li>".join([self.inputs[0].name, ".",".",".", self.inputs[-1].name]) + \
+            "<li>".join(["in_object_1", ".",".",".", "in_object_10"]) + \
             "</ul></p><p>Output variables:<ul><li>" + \
-            "<li>".join(t.name for t in self.outputs) + \
+            "<li>" + "out_object" + \
             "</ul></p>"
         )
 
@@ -778,7 +861,7 @@ class OWPythonScript(widget.OWWidget):
             [], self,
             flags=Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable)
 
-        self.libraryList.wrap(self.libraryListSource)
+        self.libraryList.wrap(self._scripts)
 
         self.controlBox = gui.widgetBox(self.controlArea, 'Library')
         self.controlBox.layout().setSpacing(1)
@@ -865,7 +948,8 @@ class OWPythonScript(widget.OWWidget):
 
         self.consoleBox = gui.widgetBox(self, 'Console')
         self.splitCanvas.addWidget(self.consoleBox)
-        self.console = PythonConsole(self.__dict__, self)
+        #SSLS:YXJ, prevent OWPythonScript class's variables are overrided by same local names in script execution
+        self.console = PythonConsole(copy.copy(self.__dict__), self)    #SSLS:YXJ
         self.consoleBox.layout().addWidget(self.console)
         self.console.document().setDefaultFont(QFont(defaultFont))
         self.consoleBox.setAlignment(Qt.AlignBottom)
@@ -895,83 +979,60 @@ class OWPythonScript(widget.OWWidget):
 
     def setClassifier(self, classifier):
         self.in_classifier = classifier
-    '''
-    def setObject1(self, obj):
-        self.in_object_1 = obj
-        #SSLS:YXJ, force execute when auoto_execute=False
-        #To handle multiple connections to in_object, only data arrive in in_object_1 can trigger execution
-        # word '#yuxj#' can be at any location in the source code
-        if '#yuxj#' in str(self.text.toPlainText()):  
-            self.execute()
 
-    def setObject2(self, obj):
-        self.in_object_2 = obj
-
-    def setObject3(self, obj):
-        self.in_object_3 = obj
-
-    def setObject4(self, obj):
-        self.in_object_4 = obj
-
-    def setObject5(self, obj):
-        self.in_object_5 = obj
-
-    def setObject6(self, obj):
-        self.in_object_6 = obj
-
-    def setObject7(self, obj):
-        self.in_object_7 = obj
-
-    def setObject8(self, obj):
-        self.in_object_8 = obj
-
-    def setObject9(self, obj):
-        self.in_object_9 = obj
-
-    def setObject10(self, obj):
-        self.in_object_10 = obj
-    '''
     @Inputs.object_1
     def setObject1(self, obj):
         self.in_object_1 = obj
+        #SSLS:YXJ, prevent class's variables are overrided by same local names in script 
+        self.console.locals['in_object_1'] = self.in_object_1   
         if '#yuxj#' in str(self.text.toPlainText()):  
             self.execute()
 
     @Inputs.object_2
     def setObject2(self, obj):
         self.in_object_2 = obj
+        self.console.locals['in_object_2'] = self.in_object_2
 
     @Inputs.object_3
     def setObject3(self, obj):
         self.in_object_3 = obj
+        self.console.locals['in_object_3'] = self.in_object_3
+
 
     @Inputs.object_4
     def setObject4(self, obj):
         self.in_object_4 = obj
+        self.console.locals['in_object_4'] = self.in_object_4
 
     @Inputs.object_5
     def setObject5(self, obj):
         self.in_object_5 = obj
+        self.console.locals['in_object_5'] = self.in_object_5
 
     @Inputs.object_6
     def setObject6(self, obj):
         self.in_object_6 = obj
+        self.console.locals['in_object_6'] = self.in_object_6
 
     @Inputs.object_7
     def setObject7(self, obj):
         self.in_object_7 = obj
+        self.console.locals['in_object_7'] = self.in_object_7
 
     @Inputs.object_8
     def setObject8(self, obj):
         self.in_object_8 = obj
+        self.console.locals['in_object_8'] = self.in_object_8
 
     @Inputs.object_9
     def setObject9(self, obj):
         self.in_object_9 = obj
+        self.console.locals['in_object_9'] = self.in_object_9
 
     @Inputs.object_10
     def setObject10(self, obj):
         self.in_object_10 = obj
+        self.console.locals['in_object_10'] = self.in_object_10
 
     def handleNewSignals(self):
         if self.auto_execute:
@@ -1049,6 +1110,8 @@ class OWPythonScript(widget.OWWidget):
             self.text.document().setModified(False)
             self.libraryList.emitDataChanged(index)
 
+        self.syncScriptSettings()
+
     def onModificationChanged(self, modified):
         index = self.selectedScriptIndex()
         if index is not None:
@@ -1093,8 +1156,29 @@ class OWPythonScript(widget.OWWidget):
                 #f.close()
                 f.write(self.text.toPlainText())
 
+    def syncScriptSettings(self):
+        self.libraryListSource = [
+            script.to_dict()
+            for script in self.libraryList
+        ]
+
+
+    def prepareSettingsForSaving(self):
+        # Synchronize all cached documents
+        for script, doc in self._cachedDocuments.items():
+            script.script = doc.toPlainText()
+
+        # Convert Script objects into dictionaries
+        self.syncScriptSettings()
+
+          
+    def saveSettings(self):
+        self.prepareSettingsForSaving()
+        super().saveSettings() 
+        
     def execute(self):
         self._script = str(self.text.toPlainText())
+        self.console.locals["_script"] = self._script       #SSLS:YXJ
         self.console.locals["in_object_1"]  = self.in_object_1
         self.console.locals["in_object_2"]  = self.in_object_2
         self.console.locals["in_object_3"]  = self.in_object_3
@@ -1113,7 +1197,8 @@ class OWPythonScript(widget.OWWidget):
         if not oasys2:
             for out in self.outputs:
                 signal = out.name
-                self.send(signal, getattr(self, signal, None))
+                if self.console.locals.get(signal) is not None:
+                    self.send(signal, self.console.locals.get(signal))
         else:
             out_object = self.console.locals.get("out_object")
             if not out_object is None: self.Outputs.object.send(out_object)    
