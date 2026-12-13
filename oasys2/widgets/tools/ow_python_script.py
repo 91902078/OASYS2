@@ -751,23 +751,21 @@ class OWPythonScript(widget.OWWidget):
             ("in_object_9", object, "setObject9"),
             ("in_object_10", object, "setObject10")]
         outputs = [("out_object", object, widget.Dynamic)]
+    else:
+        class Inputs:
+            object_1  = Input("in_object_1", object, default=False, auto_summary=False)
+            object_2  = Input("in_object_2", object, default=False, auto_summary=False)
+            object_3  = Input("in_object_3", object, default=False, auto_summary=False)
+            object_4  = Input("in_object_4", object, default=False, auto_summary=False)
+            object_5  = Input("in_object_5", object, default=False, auto_summary=False)
+            object_6  = Input("in_object_6", object, default=False, auto_summary=False)
+            object_7  = Input("in_object_7", object, default=False, auto_summary=False)
+            object_8  = Input("in_object_8", object, default=False, auto_summary=False)
+            object_9  = Input("in_object_9", object, default=False, auto_summary=False)
+            object_10 = Input("in_object_10", object, default=False, auto_summary=False)
 
-        settingsHandler = PythonScriptSettingsHandler()
-
-    class Inputs:
-        object_1  = Input("in_object_1", object, default=False, auto_summary=False)
-        object_2  = Input("in_object_2", object, default=False, auto_summary=False)
-        object_3  = Input("in_object_3", object, default=False, auto_summary=False)
-        object_4  = Input("in_object_4", object, default=False, auto_summary=False)
-        object_5  = Input("in_object_5", object, default=False, auto_summary=False)
-        object_6  = Input("in_object_6", object, default=False, auto_summary=False)
-        object_7  = Input("in_object_7", object, default=False, auto_summary=False)
-        object_8  = Input("in_object_8", object, default=False, auto_summary=False)
-        object_9  = Input("in_object_9", object, default=False, auto_summary=False)
-        object_10 = Input("in_object_10", object, default=False, auto_summary=False)
-
-    class Outputs:
-        object = Output("out_object", object, auto_summary=False)    
+        class Outputs:
+            object = Output("out_object", object, auto_summary=False)    
 
     libraryListSource = Setting([
         {
@@ -788,26 +786,10 @@ class OWPythonScript(widget.OWWidget):
     def __init__(self):
         super().__init__()
         
-        if oasys2:
-            self.settingsAboutToBePacked.connect(
-                self.prepareSettingsForSaving
-            )
-
-        # print("Widget class:", type(self))
-
-        # for name in (
-        #     "saveSettings",
-        #     "getSettings",
-        #     "settingsHandler",
-        #     "settingsAboutToBePacked",
-        # ):
-        #     print(name, hasattr(self, name))
-
-        # if hasattr(self, "settingsHandler"):
-        #     print("Settings handler:", type(self.settingsHandler))
-        #     print("Has pack_data:",
-        #         hasattr(self.settingsHandler, "pack_data"))
-    
+        self.settingsAboutToBePacked.connect(
+            self.prepareSettingsForSaving
+        )
+        
         self.runaction = OWAction("Execute", self)
         self.runaction.triggered.connect(self.execute)
         self.addAction(self.runaction)
@@ -1162,10 +1144,17 @@ class OWPythonScript(widget.OWWidget):
 
     def syncScriptSettings(self):
         self.libraryListSource = [
-            script.to_dict()
+            {
+                "name": str(script.name),
+                "script": str(script.script),
+                "flags": 0,
+                "filename": (
+                    str(script.filename)
+                    if script.filename is not None else None
+                )
+            }
             for script in self.libraryList
         ]
-
 
     def prepareSettingsForSaving(self):
         # Synchronize all cached documents
@@ -1175,9 +1164,9 @@ class OWPythonScript(widget.OWWidget):
         # Convert Script objects into dictionaries
         self.syncScriptSettings()
 
-          
     def saveSettings(self):
-        self.prepareSettingsForSaving()
+        self.commitChangesToLibrary()
+        self.syncScriptSettings()
         super().saveSettings() 
         
     def execute(self):
