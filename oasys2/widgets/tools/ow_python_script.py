@@ -114,9 +114,6 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                        self.defFormat),
                       (QRegExp(r"\bclass\s+([A-Za-z_]+[A-Za-z0-9_]+)\s*\("),
                        self.defFormat),
-                      (QRegExp(r"'.*'"), self.stringFormat),
-                      (QRegExp(r'".*"'), self.stringFormat),
-                      (QRegExp(r"#.*"), self.commentFormat),
                       (QRegExp(r"@[A-Za-z_]+[A-Za-z0-9_]+"),
                        self.decoratorFormat)]
 
@@ -181,67 +178,74 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                     )
 
         # ---------------------------------------
-        # Highlight multiline strings
+        # Strings and comments: character scanner
+        # (handles matching quotes, escapes \\' \\",
+        #  triple-quoted multiline strings, and '#'
+        #  inside strings not being a comment)
+        # Block state: 0 = normal, 1 = inside \'\'\', 2 = inside """
         # ---------------------------------------
+        self._highlight_strings_comments(text)
 
-        start = self.multilineStart
-        end = self.multilineEnd
-
+    def _highlight_strings_comments(self, text):
+        n = len(text)
+        i = 0
+        state = self.previousBlockState()
         self.setCurrentBlockState(0)
 
-        if self.previousBlockState() == 1:
-            startIndex = 0
-            skip = 0
-        else:
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(text)
-            else:
-                match = start.match(text)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-            skip = 3
+        # Continue a triple-quoted string from previous line
+        if state in (1, 2):
+            delim = "\'\'\'" if state == 1 else '"""'
+            end = self._find_close(text, 0, delim)
+            if end < 0:
+                self.setFormat(0, n, self.stringFormat)
+                self.setCurrentBlockState(state)
+                return
+            self.setFormat(0, end, self.stringFormat)
+            i = end
 
-        while startIndex >= 0:
+        while i < n:
+            ch = text[i]
+            if ch == '#':
+                self.setFormat(i, n - i, self.commentFormat)
+                return
+            if ch in ('"', "'"):
+                # include string prefixes (r, b, f, u, rb, ...)
+                start = i
+                j = i - 1
+                while j >= 0 and text[j] in 'rRbBfFuU' and (i - j) <= 2:
+                    j -= 1
+                if (i - 1 - j) > 0 and (j < 0 or not (text[j].isalnum() or text[j] == '_')):
+                    start = j + 1
+                if text.startswith(ch * 3, i):
+                    delim = ch * 3
+                    end = self._find_close(text, i + 3, delim)
+                    if end < 0:
+                        self.setFormat(start, n - start, self.stringFormat)
+                        self.setCurrentBlockState(1 if ch == "'" else 2)
+                        return
+                else:
+                    end = self._find_close(text, i + 1, ch)
+                    if end < 0:          # unterminated single-line string
+                        end = n
+                self.setFormat(start, end - start, self.stringFormat)
+                i = end
+                continue
+            i += 1
 
-            if hasattr(end, 'indexIn'):
-                endIndex = end.indexIn(
-                    text, startIndex + skip
-                )
-            else:
-                match = end.match(
-                    text, startIndex + skip
-                )
-                endIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-
-            if endIndex == -1:
-                self.setCurrentBlockState(1)
-                commentLen = len(text) - startIndex
-            else:
-                commentLen = endIndex - startIndex + 3
-
-            self.setFormat(
-                startIndex,
-                commentLen,
-                self.stringFormat
-            )
-
-            nextIndex = startIndex + commentLen + 3
-
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(
-                    text, nextIndex
-                )
-            else:
-                match = start.match(text, nextIndex)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
+    @staticmethod
+    def _find_close(text, pos, delim):
+        """Return index just after closing delim (skipping backslash
+        escapes), or -1 if not found on this line."""
+        n = len(text)
+        while pos < n:
+            c = text[pos]
+            if c == '\\':
+                pos += 2
+                continue
+            if text.startswith(delim, pos):
+                return pos + len(delim)
+            pos += 1
+        return -1
 
 
 class LineNumberArea(QtWidgets.QWidget):
