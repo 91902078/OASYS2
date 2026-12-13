@@ -11,7 +11,7 @@ import code
 import keyword
 import itertools
 import unicodedata
-
+import copy
 try:
     from PyQt5 import QtGui, QtWidgets
 
@@ -114,9 +114,6 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                        self.defFormat),
                       (QRegExp(r"\bclass\s+([A-Za-z_]+[A-Za-z0-9_]+)\s*\("),
                        self.defFormat),
-                      (QRegExp(r"'.*'"), self.stringFormat),
-                      (QRegExp(r'".*"'), self.stringFormat),
-                      (QRegExp(r"#.*"), self.commentFormat),
                       (QRegExp(r"@[A-Za-z_]+[A-Za-z0-9_]+"),
                        self.decoratorFormat)]
 
@@ -181,67 +178,74 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                     )
 
         # ---------------------------------------
-        # Highlight multiline strings
+        # Strings and comments: character scanner
+        # (handles matching quotes, escapes \\' \\",
+        #  triple-quoted multiline strings, and '#'
+        #  inside strings not being a comment)
+        # Block state: 0 = normal, 1 = inside \'\'\', 2 = inside """
         # ---------------------------------------
+        self._highlight_strings_comments(text)
 
-        start = self.multilineStart
-        end = self.multilineEnd
-
+    def _highlight_strings_comments(self, text):
+        n = len(text)
+        i = 0
+        state = self.previousBlockState()
         self.setCurrentBlockState(0)
 
-        if self.previousBlockState() == 1:
-            startIndex = 0
-            skip = 0
-        else:
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(text)
-            else:
-                match = start.match(text)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-            skip = 3
+        # Continue a triple-quoted string from previous line
+        if state in (1, 2):
+            delim = "\'\'\'" if state == 1 else '"""'
+            end = self._find_close(text, 0, delim)
+            if end < 0:
+                self.setFormat(0, n, self.stringFormat)
+                self.setCurrentBlockState(state)
+                return
+            self.setFormat(0, end, self.stringFormat)
+            i = end
 
-        while startIndex >= 0:
+        while i < n:
+            ch = text[i]
+            if ch == '#':
+                self.setFormat(i, n - i, self.commentFormat)
+                return
+            if ch in ('"', "'"):
+                # include string prefixes (r, b, f, u, rb, ...)
+                start = i
+                j = i - 1
+                while j >= 0 and text[j] in 'rRbBfFuU' and (i - j) <= 2:
+                    j -= 1
+                if (i - 1 - j) > 0 and (j < 0 or not (text[j].isalnum() or text[j] == '_')):
+                    start = j + 1
+                if text.startswith(ch * 3, i):
+                    delim = ch * 3
+                    end = self._find_close(text, i + 3, delim)
+                    if end < 0:
+                        self.setFormat(start, n - start, self.stringFormat)
+                        self.setCurrentBlockState(1 if ch == "'" else 2)
+                        return
+                else:
+                    end = self._find_close(text, i + 1, ch)
+                    if end < 0:          # unterminated single-line string
+                        end = n
+                self.setFormat(start, end - start, self.stringFormat)
+                i = end
+                continue
+            i += 1
 
-            if hasattr(end, 'indexIn'):
-                endIndex = end.indexIn(
-                    text, startIndex + skip
-                )
-            else:
-                match = end.match(
-                    text, startIndex + skip
-                )
-                endIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-
-            if endIndex == -1:
-                self.setCurrentBlockState(1)
-                commentLen = len(text) - startIndex
-            else:
-                commentLen = endIndex - startIndex + 3
-
-            self.setFormat(
-                startIndex,
-                commentLen,
-                self.stringFormat
-            )
-
-            nextIndex = startIndex + commentLen + 3
-
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(
-                    text, nextIndex
-                )
-            else:
-                match = start.match(text, nextIndex)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
+    @staticmethod
+    def _find_close(text, pos, delim):
+        """Return index just after closing delim (skipping backslash
+        escapes), or -1 if not found on this line."""
+        n = len(text)
+        while pos < n:
+            c = text[pos]
+            if c == '\\':
+                pos += 2
+                continue
+            if text.startswith(delim, pos):
+                return pos + len(delim)
+            pos += 1
+        return -1
 
 
 class LineNumberArea(QtWidgets.QWidget):
@@ -437,8 +441,8 @@ class PythonConsole(QtWidgets.QPlainTextEdit, code.InteractiveConsole):
         self.loop = self.interact()
         next(self.loop)
 
-    def setLocals(self, locals):
-        self.locals = locals
+    # def setLocals(self, locals):  #SSLS:YXJ comment out
+    #     self.locals = locals
 
     def interact(self, banner=None):
         try:
@@ -689,9 +693,42 @@ def select_row(view, row):
     selmodel.select(view.model().index(row, 0),
                     QItemSelectionModel.ClearAndSelect)
 
-if not oasys2:
-    from orangewidget.widget import OWAction
 
+if not oasys2:
+    import numpy as np
+    from PyQt5.QtCore import QByteArray
+    from orangewidget.widget import OWAction
+    from orangewidget.settings import SettingsHandler
+    def check_serialization(obj, path="settings"):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                check_serialization(value, f"{path}[{key!r}]")
+
+        elif isinstance(obj, (list, tuple)):
+            for i, value in enumerate(obj):
+                check_serialization(value, f"{path}[{i}]")
+
+        elif type(obj) not in (
+            str, int, float, bool, bytes, type(None)
+        ):
+            print(
+                "Unsupported type:",
+                path,
+                type(obj),
+                flush=True
+        )
+
+
+    class PythonScriptSettingsHandler(SettingsHandler):
+        def pack_data(self, widget):
+            widget.prepareSettingsForSaving()
+
+            data = super().pack_data(widget)
+            # Remove Qt QByteArray geometry setting
+            #data.pop("savedWidgetGeometry", None)
+            #check_serialization(data)
+            return data
+        
 class OWPythonScript(widget.OWWidget):
     name = "Python Script"
     id = "python_script"
@@ -897,7 +934,8 @@ class OWPythonScript(widget.OWWidget):
 
         self.consoleBox = gui.widgetBox(self, 'Console')
         self.splitCanvas.addWidget(self.consoleBox)
-        self.console = PythonConsole(self.__dict__, self)
+        #SSLS:YXJ, prevent OWPythonScript class's variables are overrided by same local names in script execution
+        self.console = PythonConsole(copy.copy(self.__dict__), self)    #SSLS:YXJ
         self.consoleBox.layout().addWidget(self.console)
         self.console.document().setDefaultFont(QFont(defaultFont))
         self.consoleBox.setAlignment(Qt.AlignBottom)
@@ -927,83 +965,60 @@ class OWPythonScript(widget.OWWidget):
 
     def setClassifier(self, classifier):
         self.in_classifier = classifier
-    '''
-    def setObject1(self, obj):
-        self.in_object_1 = obj
-        #SSLS:YXJ, force execute when auoto_execute=False
-        #To handle multiple connections to in_object, only data arrive in in_object_1 can trigger execution
-        # word '#yuxj#' can be at any location in the source code
-        if '#yuxj#' in str(self.text.toPlainText()):  
-            self.execute()
 
-    def setObject2(self, obj):
-        self.in_object_2 = obj
-
-    def setObject3(self, obj):
-        self.in_object_3 = obj
-
-    def setObject4(self, obj):
-        self.in_object_4 = obj
-
-    def setObject5(self, obj):
-        self.in_object_5 = obj
-
-    def setObject6(self, obj):
-        self.in_object_6 = obj
-
-    def setObject7(self, obj):
-        self.in_object_7 = obj
-
-    def setObject8(self, obj):
-        self.in_object_8 = obj
-
-    def setObject9(self, obj):
-        self.in_object_9 = obj
-
-    def setObject10(self, obj):
-        self.in_object_10 = obj
-    '''
     @Inputs.object_1
     def setObject1(self, obj):
         self.in_object_1 = obj
+        #SSLS:YXJ, prevent class's variables are overrided by same local names in script 
+        self.console.locals['in_object_1'] = self.in_object_1   
         if '#yuxj#' in str(self.text.toPlainText()):  
             self.execute()
 
     @Inputs.object_2
     def setObject2(self, obj):
         self.in_object_2 = obj
+        self.console.locals['in_object_2'] = self.in_object_2
 
     @Inputs.object_3
     def setObject3(self, obj):
         self.in_object_3 = obj
+        self.console.locals['in_object_3'] = self.in_object_3
+
 
     @Inputs.object_4
     def setObject4(self, obj):
         self.in_object_4 = obj
+        self.console.locals['in_object_4'] = self.in_object_4
 
     @Inputs.object_5
     def setObject5(self, obj):
         self.in_object_5 = obj
+        self.console.locals['in_object_5'] = self.in_object_5
 
     @Inputs.object_6
     def setObject6(self, obj):
         self.in_object_6 = obj
+        self.console.locals['in_object_6'] = self.in_object_6
 
     @Inputs.object_7
     def setObject7(self, obj):
         self.in_object_7 = obj
+        self.console.locals['in_object_7'] = self.in_object_7
 
     @Inputs.object_8
     def setObject8(self, obj):
         self.in_object_8 = obj
+        self.console.locals['in_object_8'] = self.in_object_8
 
     @Inputs.object_9
     def setObject9(self, obj):
         self.in_object_9 = obj
+        self.console.locals['in_object_9'] = self.in_object_9
 
     @Inputs.object_10
     def setObject10(self, obj):
         self.in_object_10 = obj
+        self.console.locals['in_object_10'] = self.in_object_10
 
     def handleNewSignals(self):
         if self.auto_execute:
@@ -1156,6 +1171,7 @@ class OWPythonScript(widget.OWWidget):
         
     def execute(self):
         self._script = str(self.text.toPlainText())
+        self.console.locals["_script"] = self._script       #SSLS:YXJ
         self.console.locals["in_object_1"]  = self.in_object_1
         self.console.locals["in_object_2"]  = self.in_object_2
         self.console.locals["in_object_3"]  = self.in_object_3
@@ -1174,7 +1190,8 @@ class OWPythonScript(widget.OWWidget):
         if not oasys2:
             for out in self.outputs:
                 signal = out.name
-                self.send(signal, getattr(self, signal, None))
+                if self.console.locals.get(signal) is not None:
+                    self.send(signal, self.console.locals.get(signal))
         else:
             out_object = self.console.locals.get("out_object")
             if not out_object is None: self.Outputs.object.send(out_object)    
