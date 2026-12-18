@@ -27,8 +27,11 @@ try:
 
 
     from PyQt5.QtCore import (
-        Qt, QRegExp, QByteArray, QItemSelectionModel, QRect, QSize, QPoint
+        Qt, QRegExp, QByteArray, QItemSelectionModel, QRect, QSize, QPoint,
+        QPointF, QEvent
     )
+    from PyQt5.QtCore import pyqtSignal as Signal
+    from PyQt5.QtGui import QMouseEvent, QPainter, QPen
 except:
     from AnyQt import QtGui, QtWidgets
 
@@ -44,8 +47,10 @@ except:
     )
 
     from AnyQt.QtCore import (
-        Qt, QByteArray, QItemSelectionModel, QRect, QSize, QPoint
-    )        
+        Qt, QByteArray, QItemSelectionModel, QRect, QSize, QPoint,
+        QPointF, QEvent, Signal
+    )
+    from AnyQt.QtGui import QMouseEvent, QPainter, QPen        
     from AnyQt.QtCore import QRegularExpression as QRegExp
 
 # from oasys.widgets import widget
@@ -114,9 +119,6 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                        self.defFormat),
                       (QRegExp(r"\bclass\s+([A-Za-z_]+[A-Za-z0-9_]+)\s*\("),
                        self.defFormat),
-                      (QRegExp(r"'.*'"), self.stringFormat),
-                      (QRegExp(r'".*"'), self.stringFormat),
-                      (QRegExp(r"#.*"), self.commentFormat),
                       (QRegExp(r"@[A-Za-z_]+[A-Za-z0-9_]+"),
                        self.decoratorFormat)]
 
@@ -181,67 +183,74 @@ class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
                     )
 
         # ---------------------------------------
-        # Highlight multiline strings
+        # Strings and comments: character scanner
+        # (handles matching quotes, escapes \\' \\",
+        #  triple-quoted multiline strings, and '#'
+        #  inside strings not being a comment)
+        # Block state: 0 = normal, 1 = inside \'\'\', 2 = inside """
         # ---------------------------------------
+        self._highlight_strings_comments(text)
 
-        start = self.multilineStart
-        end = self.multilineEnd
-
+    def _highlight_strings_comments(self, text):
+        n = len(text)
+        i = 0
+        state = self.previousBlockState()
         self.setCurrentBlockState(0)
 
-        if self.previousBlockState() == 1:
-            startIndex = 0
-            skip = 0
-        else:
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(text)
-            else:
-                match = start.match(text)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-            skip = 3
+        # Continue a triple-quoted string from previous line
+        if state in (1, 2):
+            delim = "\'\'\'" if state == 1 else '"""'
+            end = self._find_close(text, 0, delim)
+            if end < 0:
+                self.setFormat(0, n, self.stringFormat)
+                self.setCurrentBlockState(state)
+                return
+            self.setFormat(0, end, self.stringFormat)
+            i = end
 
-        while startIndex >= 0:
+        while i < n:
+            ch = text[i]
+            if ch == '#':
+                self.setFormat(i, n - i, self.commentFormat)
+                return
+            if ch in ('"', "'"):
+                # include string prefixes (r, b, f, u, rb, ...)
+                start = i
+                j = i - 1
+                while j >= 0 and text[j] in 'rRbBfFuU' and (i - j) <= 2:
+                    j -= 1
+                if (i - 1 - j) > 0 and (j < 0 or not (text[j].isalnum() or text[j] == '_')):
+                    start = j + 1
+                if text.startswith(ch * 3, i):
+                    delim = ch * 3
+                    end = self._find_close(text, i + 3, delim)
+                    if end < 0:
+                        self.setFormat(start, n - start, self.stringFormat)
+                        self.setCurrentBlockState(1 if ch == "'" else 2)
+                        return
+                else:
+                    end = self._find_close(text, i + 1, ch)
+                    if end < 0:          # unterminated single-line string
+                        end = n
+                self.setFormat(start, end - start, self.stringFormat)
+                i = end
+                continue
+            i += 1
 
-            if hasattr(end, 'indexIn'):
-                endIndex = end.indexIn(
-                    text, startIndex + skip
-                )
-            else:
-                match = end.match(
-                    text, startIndex + skip
-                )
-                endIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
-
-            if endIndex == -1:
-                self.setCurrentBlockState(1)
-                commentLen = len(text) - startIndex
-            else:
-                commentLen = endIndex - startIndex + 3
-
-            self.setFormat(
-                startIndex,
-                commentLen,
-                self.stringFormat
-            )
-
-            nextIndex = startIndex + commentLen + 3
-
-            if hasattr(start, 'indexIn'):
-                startIndex = start.indexIn(
-                    text, nextIndex
-                )
-            else:
-                match = start.match(text, nextIndex)
-                startIndex = (
-                    match.capturedStart()
-                    if match.hasMatch() else -1
-                )
+    @staticmethod
+    def _find_close(text, pos, delim):
+        """Return index just after closing delim (skipping backslash
+        escapes), or -1 if not found on this line."""
+        n = len(text)
+        while pos < n:
+            c = text[pos]
+            if c == '\\':
+                pos += 2
+                continue
+            if text.startswith(delim, pos):
+                return pos + len(delim)
+            pos += 1
+        return -1
 
 
 class LineNumberArea(QtWidgets.QWidget):
@@ -651,9 +660,30 @@ class Script(object):
             filename=data.get("filename")
         )
 
+try:
+    from PyQt5.QtCore import QPersistentModelIndex
+except ImportError:
+    from AnyQt.QtCore import QPersistentModelIndex
+
+
 class ScriptItemDelegate(QtWidgets.QStyledItemDelegate):
+    """
+    Delegate for the script library list.
+
+    During renaming the item underneath the editor is NOT painted at all
+    (the editing row is tracked by the delegate itself rather than relying
+    on QStyle.State_Editing, which Qt does not set reliably once the editor
+    receives key presses or mouse clicks), and the line-edit editor gets a
+    solid blue background through a style sheet, so it stays opaque in every
+    focus / activation state.
+    """
+    EDIT_BG = "#0078d7"      # solid blue background while editing
+    EDIT_FG = "#ffffff"      # text colour while editing
+
     def __init__(self, parent):
         super().__init__(parent)
+        self._editingIndex = None   # QPersistentModelIndex of the row being renamed
+        self._viewport = None
 
     def displayText(self, script, locale):
         if script.flags & Script.Modified:
@@ -661,9 +691,21 @@ class ScriptItemDelegate(QtWidgets.QStyledItemDelegate):
         else:
             return script.name
 
-    def paint(self, painter, option, index):
-        script = index.data(Qt.DisplayRole)
+    def _isEditing(self, index):
+        return (self._editingIndex is not None
+                and self._editingIndex.isValid()
+                and self._editingIndex.row() == index.row())
 
+    def paint(self, painter, option, index):
+        # While the item is being renamed, paint the solid editing colour
+        # only - never the old name - so nothing shows through the editor.
+        if self._isEditing(index) or (option.state & QtWidgets.QStyle.State_Editing):
+            painter.save()
+            painter.fillRect(option.rect, QColor(self.EDIT_BG))
+            painter.restore()
+            return
+
+        script = index.data(Qt.DisplayRole)
         if script.flags & Script.Modified:
             option = QtWidgets.QStyleOptionViewItem(option)
             option.palette.setColor(QPalette.Text, QColor(Qt.red))
@@ -671,7 +713,53 @@ class ScriptItemDelegate(QtWidgets.QStyledItemDelegate):
         super().paint(painter, option, index)
 
     def createEditor(self, parent, option, index):
-        return QtWidgets.QLineEdit(parent)
+        editor = QtWidgets.QLineEdit(parent)
+        editor.setFrame(False)
+        editor.setAutoFillBackground(True)
+        editor.setAttribute(Qt.WA_OpaquePaintEvent, True)
+
+        # Same colours for Active / Inactive / Disabled groups, so the
+        # background stays blue after arrow keys, clicks or focus changes.
+        pal = editor.palette()
+        for grp in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
+            pal.setColor(grp, QPalette.Base, QColor(self.EDIT_BG))
+            pal.setColor(grp, QPalette.Window, QColor(self.EDIT_BG))
+            pal.setColor(grp, QPalette.Text, QColor(self.EDIT_FG))
+            pal.setColor(grp, QPalette.Highlight, QColor(self.EDIT_FG))
+            pal.setColor(grp, QPalette.HighlightedText, QColor(self.EDIT_BG))
+        editor.setPalette(pal)
+
+        # The style sheet overrides any platform style that ignores the palette.
+        editor.setStyleSheet(
+            "QLineEdit {"
+            " background-color: %s; color: %s;"
+            " selection-background-color: %s; selection-color: %s;"
+            " border: 1px solid %s; padding: 0px 1px; }"
+            % (self.EDIT_BG, self.EDIT_FG, self.EDIT_FG, self.EDIT_BG, self.EDIT_BG))
+
+        self._editingIndex = QPersistentModelIndex(index)
+        self._viewport = parent          # viewport of the list view
+        editor.destroyed.connect(self._editorGone)
+        return editor
+
+    def destroyEditor(self, editor, index):
+        self._editingIndex = None
+        super().destroyEditor(editor, index)
+        self._repaintView()
+
+    def _editorGone(self, *args):
+        self._editingIndex = None
+        self._repaintView()
+
+    def _repaintView(self):
+        try:
+            if self._viewport is not None:
+                self._viewport.update()
+        except RuntimeError:        # viewport already deleted
+            pass
+
+    def updateEditorGeometry(self, editor, option, index):
+        editor.setGeometry(option.rect)
 
     def setEditorData(self, editor, index):
         script = index.data(Qt.DisplayRole)
@@ -679,6 +767,170 @@ class ScriptItemDelegate(QtWidgets.QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         model[index.row()].name = str(editor.text())
+
+
+class ScriptListView(QListView):
+    """
+    QListView with drag-to-reorder support.
+
+    While an item is being dragged no selection changes are made, so the
+    script shown in the editor does not change when the cursor passes over
+    other items. A closed-hand cursor is shown from the mouse press until the
+    release; on release `itemMoved(source_row, target_gap)` is emitted, where
+    target_gap is the insertion position (0..rowCount) in the original list.
+    """
+    itemMoved = Signal(int, int)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pressRow = -1
+        self._pressPos = None
+        self._pressGlobal = None
+        self._pressModifiers = Qt.NoModifier
+        self._dragging = False
+        self._dropGap = -1
+        self._ignoreRelease = False
+
+    @staticmethod
+    def _pos(event):
+        return event.position() if hasattr(event, "position") else QPointF(event.pos())
+
+    @staticmethod
+    def _gpos(event):
+        return event.globalPosition() if hasattr(event, "globalPosition") else QPointF(event.globalPos())
+
+    def _reset_drag(self):
+        self._pressRow = -1
+        self._pressPos = None
+        self._dragging = False
+        self._dropGap = -1
+        self.viewport().unsetCursor()
+        self.viewport().update()
+
+    def _gapAt(self, point):
+        model = self.model()
+        n = model.rowCount() if model is not None else 0
+        index = self.indexAt(point)
+        if index.isValid():
+            rect = self.visualRect(index)
+            return index.row() if point.y() < rect.center().y() else index.row() + 1
+        if n == 0:
+            return 0
+        first = self.visualRect(model.index(0, 0))
+        return 0 if point.y() < first.top() else n
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.state() != QListView.EditingState:
+            index = self.indexAt(self._pos(event).toPoint())
+            if index.isValid():
+                # Defer the selection until release, so that a drag does not
+                # select/display the pressed item before it is dropped.
+                self._pressRow = index.row()
+                self._pressPos = self._pos(event)
+                self._pressGlobal = self._gpos(event)
+                self._pressModifiers = event.modifiers()
+                self._dragging = False
+                self.viewport().setCursor(Qt.ClosedHandCursor)
+                self.setFocus()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._pressRow < 0:
+            super().mouseMoveEvent(event)
+            return
+        pos = self._pos(event)
+        if not self._dragging:
+            if (pos - self._pressPos).manhattanLength() < QtWidgets.QApplication.startDragDistance():
+                event.accept()
+                return
+            self._dragging = True
+        point = pos.toPoint()
+        # simple auto-scroll near the top/bottom edges
+        margin = 12
+        bar = self.verticalScrollBar()
+        if point.y() < margin:
+            bar.setValue(bar.value() - bar.singleStep())
+        elif point.y() > self.viewport().height() - margin:
+            bar.setValue(bar.value() + bar.singleStep())
+        self._dropGap = self._gapAt(point)
+        self.viewport().update()
+        event.accept()      # no call to super(): no hover-selection while dragging
+
+    def mouseReleaseEvent(self, event):
+        if getattr(self, "_ignoreRelease", False):
+            # release that ends a double-click: do not replay a press,
+            # which could close the rename editor that was just opened
+            self._ignoreRelease = False
+            self._reset_drag()
+            event.accept()
+            return
+        if self._pressRow < 0 or event.button() != Qt.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        row, gap, dragging = self._pressRow, self._dropGap, self._dragging
+        pressPos, pressGlobal, mods = self._pressPos, self._pressGlobal, self._pressModifiers
+        self._reset_drag()          # restores the arrow cursor
+        if dragging:
+            if gap >= 0:
+                self.itemMoved.emit(row, gap)
+        else:
+            # Plain click: replay the deferred press so normal selection
+            # (and double-click editing) behave as before.
+            press = QMouseEvent(QEvent.MouseButtonPress, pressPos, pressGlobal,
+                                Qt.LeftButton, Qt.LeftButton, mods)
+            super().mousePressEvent(press)
+            super().mouseReleaseEvent(event)
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        # Start renaming directly. The custom press/release handling defers
+        # the press, so Qt's internal "pressed index" is not reliable here
+        # (which made double-click work only after a drag). Handle it here.
+        if event.button() == Qt.LeftButton:
+            index = self.indexAt(self._pos(event).toPoint())
+            self._reset_drag()
+            self._ignoreRelease = True
+            if index.isValid():
+                if self.currentIndex() != index:
+                    self.setCurrentIndex(index)
+                if self.editTriggers() & QListView.DoubleClicked:
+                    self.edit(index)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if self._dragging and event.key() == Qt.Key_Escape:
+            self._reset_drag()      # cancel drag
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        if self._pressRow >= 0:
+            self._reset_drag()
+        super().focusOutEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not (self._dragging and self._dropGap >= 0):
+            return
+        model = self.model()
+        n = model.rowCount()
+        if n == 0:
+            return
+        if self._dropGap < n:
+            y = self.visualRect(model.index(self._dropGap, 0)).top()
+        else:
+            y = self.visualRect(model.index(n - 1, 0)).bottom()
+        painter = QPainter(self.viewport())
+        pen = QPen(QColor(Qt.blue))
+        pen.setWidth(2)
+        painter.setPen(pen)
+        painter.drawLine(2, y, self.viewport().width() - 2, y)
+        painter.end()
 
 
 def select_row(view, row):
@@ -866,7 +1118,8 @@ class OWPythonScript(widget.OWWidget):
         self.controlBox = gui.widgetBox(self.controlArea, 'Library')
         self.controlBox.layout().setSpacing(1)
 
-        self.libraryView = QListView(
+        self._movingScript = False
+        self.libraryView = ScriptListView(
             editTriggers=QListView.DoubleClicked |
                          QListView.EditKeyPressed,
             sizePolicy=QSizePolicy(QSizePolicy.Ignored,
@@ -878,6 +1131,7 @@ class OWPythonScript(widget.OWWidget):
         self.libraryView.selectionModel().selectionChanged.connect(
             self.onSelectedScriptChanged
         )
+        self.libraryView.itemMoved.connect(self.onScriptMoved)
         self.controlBox.layout().addWidget(self.libraryView)
 
         w = itemmodels.ModelActionsWidget()
@@ -1077,7 +1331,36 @@ class OWPythonScript(widget.OWWidget):
         if index is not None:
             self.saveScript()
 
+    def onScriptMoved(self, src, gap):
+        """Move script `src` to insertion position `gap`, then display it."""
+        n = len(self.libraryList)
+        if not (0 <= src < n):
+            return
+        dst = gap - 1 if gap > src else gap
+        dst = max(0, min(dst, n - 1))
+        if dst != src:
+            self._movingScript = True       # suppress intermediate selection events
+            try:
+                script = self.libraryList[src]
+                del self.libraryList[src]
+                self.libraryList.insert(dst, script)
+            finally:
+                self._movingScript = False
+            self.syncScriptSettings()
+        sel = self.libraryView.selectionModel()
+        self._movingScript = True
+        try:
+            sel.setCurrentIndex(self.libraryList.index(dst, 0),
+                                QItemSelectionModel.ClearAndSelect)
+        finally:
+            self._movingScript = False
+        # display the dragged script (explicitly, as selectionChanged may not fire)
+        self.text.setDocument(self.documentForScript(dst))
+        self.currentScriptIndex = dst
+
     def onSelectedScriptChanged(self, selected, deselected):
+        if self._movingScript:
+            return
         index = [i.row() for i in selected.indexes()]
         if index:
             current = index[0]
